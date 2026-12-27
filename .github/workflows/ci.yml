@@ -6,6 +6,9 @@ on:
   schedule:
     - cron: "0 3 * * 1"
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -15,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -26,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -38,6 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo test -p h3wire-async --features tokio
@@ -59,6 +68,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build -p h3wire-async --no-default-features
       # As a normal dependency, without dev-deps.
@@ -79,6 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.85
       - run: cargo build -p h3wire -p h3wire-async --locked
       - run: cargo build -p h3wire-async --features tokio --locked
@@ -91,6 +104,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   fuzz:
@@ -109,6 +124,8 @@ jobs:
       INPUTS: fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install cargo-fuzz --locked
       - uses: actions/cache@v4
@@ -120,7 +137,7 @@ jobs:
       - name: Replay seeds and corpus
         run: cargo fuzz run ${{ matrix.target }} $INPUTS -- -runs=0 $MAX_LEN
       - name: Fuzz
-        run: cargo fuzz run ${{ matrix.target }} $INPUTS -- -max_total_time=${{ env.FUZZ_SECONDS }} $MAX_LEN
+        run: cargo fuzz run ${{ matrix.target }} $INPUTS -- -max_total_time=$FUZZ_SECONDS $MAX_LEN
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
