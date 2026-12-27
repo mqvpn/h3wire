@@ -343,12 +343,63 @@ fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ),
         recv(4, headers(&GET), false),
     ]);
+    // Answers to the client's HEAD on 4 and CONNECT on 8 (wire.rs): no content after
+    // HEAD, a tunnel after a 2xx to CONNECT, and an interim response then a 204 on 0.
+    let mut answers = server_streams();
+    answers.extend([
+        recv(
+            4,
+            [
+                headers(&[(":status", "200"), ("content-length", "5")]),
+                frame(0x00, b"hello"),
+            ]
+            .concat(),
+            true,
+        ),
+        recv(
+            8,
+            [headers(&[(":status", "200")]), frame(0x00, b"tunnel")].concat(),
+            false,
+        ),
+        recv(8, headers(&[("x-late", "1")]), false),
+        recv(
+            0,
+            [
+                headers(&[(":status", "100")]),
+                headers(&[(":status", "204")]),
+                frame(0x00, b"x"),
+            ]
+            .concat(),
+            true,
+        ),
+    ]);
+    // Request fields with their own rules, a FIN before any HEADERS, then a
+    // server-initiated bidirectional stream.
+    let mut fields = client_streams();
+    fields.extend([
+        recv(
+            0,
+            headers(&[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "example.com"),
+                (":path", "/"),
+                ("host", "example.com"),
+                ("te", "trailers"),
+            ]),
+            true,
+        ),
+        recv(4, Vec::new(), true),
+        recv(1, headers(&GET), false),
+    ]);
     [
         ("get_split", get_split),
         ("upload", upload),
         ("tunnel", tunnel),
         ("response", response_side),
         ("goaway", goaway),
+        ("answers", answers),
+        ("fields", fields),
     ]
     .into_iter()
     .map(|(name, list)| (name, ops(&list)))
