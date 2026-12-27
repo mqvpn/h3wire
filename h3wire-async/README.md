@@ -31,6 +31,14 @@ See the [API documentation](https://docs.rs/h3wire-async).
 
 ## Changelog
 
+### 0.2.1
+
+Fixed:
+
+- A received field section with more distinct field names than an `http::HeaderMap`
+  can hold aborts its stream with `H3_EXCESSIVE_LOAD`; it panicked the server
+  connection, the client's `send_request` or the connection driver.
+
 ### 0.2.0
 
 Breaking:
