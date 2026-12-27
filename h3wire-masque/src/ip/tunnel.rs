@@ -110,7 +110,7 @@ impl From<TxError> for IpError {
 
 /// The three control types are taken whole; every other capsule type is skipped
 /// unbuffered (RFC 9297 section 3.2).
-const LIMITS: Limits = Limits {
+pub(crate) const LIMITS: Limits = Limits {
     max_payload: MAX_IP_PACKET,
     control: |ty| matches!(ty, ADDRESS_ASSIGN | ADDRESS_REQUEST | ROUTE_ADVERTISEMENT),
     max_control: MAX_CONTROL_CAPSULE,

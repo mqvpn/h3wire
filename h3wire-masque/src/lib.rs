@@ -74,6 +74,9 @@
 
 pub mod capsule;
 mod carrier;
+#[cfg(feature = "__fuzzing")]
+#[doc(hidden)]
+pub use carrier::fuzz as carrier_fuzz;
 pub mod client;
 pub mod ip;
 pub mod server;

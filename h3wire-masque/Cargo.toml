@@ -11,6 +11,11 @@ readme = "README.md"
 keywords = ["masque", "http3", "quic", "connect-udp", "connect-ip"]
 categories = ["network-programming", "asynchronous"]
 
+[features]
+# UNSTABLE, internal-only: the `fuzz/` crate's entry into the capsule carrier
+# (`carrier_fuzz`). Not public API; may change or vanish in any release.
+__fuzzing = []
+
 [dependencies]
 h3wire-async = { path = "../h3wire-async", version = "0.2.0" }
 bytes = "1"
