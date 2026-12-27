@@ -9,8 +9,9 @@ use h3wire::{
     Role, StreamId,
 };
 
-/// Stream ids the fuzz inputs address: request streams, then both roles' uni streams.
-pub const IDS: [u64; 9] = [0, 4, 8, 2, 3, 6, 7, 10, 11];
+/// Stream ids the fuzz inputs address: request streams, both roles' uni streams, then a
+/// server-initiated bidirectional stream (a connection error for a client).
+pub const IDS: [u64; 10] = [0, 4, 8, 2, 3, 6, 7, 10, 11, 1];
 
 pub fn id(i: u8) -> StreamId {
     StreamId(IDS[usize::from(i) % IDS.len()])
