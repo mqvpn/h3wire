@@ -291,60 +291,112 @@ pub fn encoded_len(s: &[u8]) -> usize {
         .div_ceil(8)
 }
 
-/// Binary decode tree: `[child0, child1]`; 0 = absent, `LEAF | sym` = leaf, else node index.
-fn tree() -> &'static [[u16; 2]] {
-    const LEAF: u16 = 0x8000;
-    static TREE: OnceLock<Vec<[u16; 2]>> = OnceLock::new();
-    TREE.get_or_init(|| {
-        let mut t = vec![[0u16; 2]];
-        for (sym, &(code, len)) in CODES.iter().enumerate() {
-            let mut cur = 0usize;
-            for i in (0..len).rev() {
-                let bit = usize::from(code >> i & 1 == 1);
-                if i == 0 {
-                    t[cur][bit] = LEAF | sym as u16;
-                } else {
-                    if t[cur][bit] == 0 {
-                        t.push([0, 0]);
-                        t[cur][bit] = (t.len() - 1) as u16;
+const LEAF: u16 = 0x8000;
+
+/// Binary decode tree: `[child0, child1]`; `LEAF | sym` = leaf, else node index. The code
+/// is complete (`huffman_table_is_complete_prefix_code`): every child is set, and the 257
+/// leaves hang off 256 internal nodes, node 0 the root.
+fn tree() -> Vec<[u16; 2]> {
+    let mut t = vec![[0u16; 2]];
+    for (sym, &(code, len)) in CODES.iter().enumerate() {
+        let mut cur = 0usize;
+        for i in (0..len).rev() {
+            let bit = usize::from(code >> i & 1 == 1);
+            if i == 0 {
+                t[cur][bit] = LEAF | sym as u16;
+            } else {
+                if t[cur][bit] == 0 {
+                    t.push([0, 0]);
+                    t[cur][bit] = (t.len() - 1) as u16;
+                }
+                cur = usize::from(t[cur][bit]);
+            }
+        }
+    }
+    t
+}
+
+/// The decoder's move on four input bits from one tree node: the node it ends on and the
+/// symbol it completed, if any. Codes are at least 5 bits, so 4 bits complete at most one.
+/// Four-byte aligned, so one table entry is one load.
+#[derive(Clone, Copy, Default)]
+#[repr(align(4))]
+struct Step {
+    next: u8,
+    sym: u8,
+    flags: u8,
+}
+
+/// `sym` was completed.
+const EMIT: u8 = 1;
+/// The bits complete EOS.
+const FAIL: u8 = 2;
+/// The string may end on `next`: the root, or 1 to 7 one bits after the last symbol (the
+/// most significant bits of EOS).
+const ACCEPT: u8 = 4;
+
+/// `[node][nibble]`, built from `tree()` on first use.
+fn steps() -> &'static [[Step; 16]; 256] {
+    static STEPS: OnceLock<Box<[[Step; 16]; 256]>> = OnceLock::new();
+    STEPS.get_or_init(|| {
+        let t = tree();
+        assert_eq!(t.len(), 256, "a complete code has 256 internal nodes");
+        let mut accept = [false; 256];
+        let mut cur = 0;
+        accept[cur] = true;
+        for _ in 0..7 {
+            // EOS (30 ones) is the only all-ones code: these are internal nodes.
+            cur = usize::from(t[cur][1]);
+            accept[cur] = true;
+        }
+        let mut steps = Box::new([[Step::default(); 16]; 256]);
+        for (node, row) in steps.iter_mut().enumerate() {
+            for (nibble, step) in row.iter_mut().enumerate() {
+                let mut cur = node;
+                for i in (0..4).rev() {
+                    let next = t[cur][nibble >> i & 1];
+                    if next & LEAF == 0 {
+                        cur = usize::from(next);
+                    } else if next == LEAF | 256 {
+                        step.flags |= FAIL;
+                        break;
+                    } else {
+                        (step.sym, cur) = (next as u8, 0);
+                        step.flags |= EMIT;
                     }
-                    cur = usize::from(t[cur][bit]);
+                }
+                step.next = cur as u8;
+                if accept[cur] {
+                    step.flags |= ACCEPT;
                 }
             }
         }
-        t
+        steps
     })
 }
 
 /// Decode, appending to `out`. Rejects EOS and invalid padding (RFC 7541 section 5.2).
+/// Four bits per table step.
 pub fn decode(buf: &[u8], out: &mut Vec<u8>) -> Result<(), QpackError> {
-    const LEAF: u16 = 0x8000;
-    let t = tree();
-    let (mut cur, mut pad, mut ones) = (0usize, 0u32, true);
+    let steps = steps();
+    let (mut node, mut accept) = (0u8, true);
     for &byte in buf {
-        for i in (0..8).rev() {
-            let bit = usize::from(byte >> i & 1);
-            let next = t[cur][bit];
-            if next & LEAF != 0 {
-                let sym = next & !LEAF;
-                if sym == 256 {
+        for nibble in [byte >> 4, byte & 0x0f] {
+            let step = steps[usize::from(node)][usize::from(nibble)];
+            if step.flags & (FAIL | EMIT) != 0 {
+                if step.flags & FAIL != 0 {
                     return Err(QpackError::Huffman);
                 }
-                out.push(sym as u8);
-                (cur, pad, ones) = (0, 0, true);
-            } else if next == 0 {
-                return Err(QpackError::Huffman);
-            } else {
-                cur = usize::from(next);
-                pad += 1;
-                ones &= bit == 1;
+                out.push(step.sym);
             }
+            (node, accept) = (step.next, step.flags & ACCEPT != 0);
         }
     }
-    if pad > 7 || !ones {
-        return Err(QpackError::Huffman);
+    if accept {
+        Ok(())
+    } else {
+        Err(QpackError::Huffman)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -403,6 +455,64 @@ mod tests {
         let mut d = Vec::new();
         decode(&o, &mut d).unwrap();
         assert_eq!(d, all);
+    }
+
+    /// The bit-at-a-time tree walk the table decoder replaced: the oracle.
+    fn decode_bits(buf: &[u8], out: &mut Vec<u8>) -> Result<(), QpackError> {
+        static TREE: OnceLock<Vec<[u16; 2]>> = OnceLock::new();
+        let t = TREE.get_or_init(tree);
+        let (mut cur, mut pad, mut ones) = (0usize, 0u32, true);
+        for &byte in buf {
+            for i in (0..8).rev() {
+                let bit = usize::from(byte >> i & 1);
+                let next = t[cur][bit];
+                if next == LEAF | 256 {
+                    return Err(QpackError::Huffman);
+                } else if next & LEAF != 0 {
+                    out.push(next as u8);
+                    (cur, pad, ones) = (0, 0, true);
+                } else {
+                    cur = usize::from(next);
+                    pad += 1;
+                    ones &= bit == 1;
+                }
+            }
+        }
+        if pad > 7 || !ones {
+            return Err(QpackError::Huffman);
+        }
+        Ok(())
+    }
+
+    fn same_as_bits(b: &[u8]) {
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        assert_eq!(decode(b, &mut got), decode_bits(b, &mut want), "{b:x?}");
+        assert_eq!(got, want, "{b:x?}");
+    }
+
+    #[test]
+    fn table_decoder_matches_bit_walk_on_short_inputs() {
+        same_as_bits(&[]);
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                same_as_bits(&[a, b]);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn table_decoder_matches_bit_walk(
+            b in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+            ones in 0usize..5,
+        ) {
+            // Valid strings, then runs of 0xff towards EOS and its padding.
+            let mut h = Vec::new();
+            encode(&b, &mut h);
+            h.extend(std::iter::repeat_n(0xff, ones));
+            same_as_bits(&h);
+            same_as_bits(&b);
+        }
     }
 
     #[test]
