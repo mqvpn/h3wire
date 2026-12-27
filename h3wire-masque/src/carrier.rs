@@ -572,14 +572,14 @@ enum At {
 
 /// The capsule carrier's receive state: plain data, so a cancelled `recv` loses nothing.
 #[derive(Debug, Default)]
-struct Capsules {
+pub(crate) struct Capsules {
     dec: Decoder,
     at: At,
 }
 
 impl Capsules {
     /// The next item the pushed bytes complete; `Err` is the abort code.
-    fn next(&mut self, lim: &Limits) -> Result<Option<Raw>, H3Code> {
+    pub(crate) fn next(&mut self, lim: &Limits) -> Result<Option<Raw>, H3Code> {
         let bad = |_: CapsuleError| H3Code::MESSAGE_ERROR;
         loop {
             match self.at {
@@ -624,6 +624,95 @@ impl Capsules {
                     }
                     self.at = At::Head;
                 }
+            }
+        }
+    }
+}
+
+/// Fuzzing support (feature `__fuzzing`, internal): the capsule carrier's receive state
+/// machine feeding a CONNECT-IP tunnel state, without the async layer.
+#[cfg(feature = "__fuzzing")]
+pub mod fuzz {
+    use super::*;
+    use crate::ip::state::State;
+    use crate::ip::{AssignedAddress, IpEvent, Scope};
+    use crate::tunnel::MAX_UDP_PAYLOAD;
+
+    /// The trace of one run: `stream` fed in `chunk`-sized pieces.
+    pub fn run(stream: &[u8], chunk: usize, ip: bool, proxy: bool) -> Vec<String> {
+        let lim = if ip {
+            crate::ip::tunnel::LIMITS
+        } else {
+            Limits {
+                max_payload: MAX_UDP_PAYLOAD,
+                control: |_| false,
+                max_control: 0,
+            }
+        };
+        let mut caps = Capsules::default();
+        let mut st = State::new(Scope::ANY, proxy);
+        let mut out = Vec::new();
+        let mut pieces = stream.chunks(chunk.max(1));
+        loop {
+            match caps.next(&lim) {
+                Err(code) => {
+                    out.push(format!("err {code:?}"));
+                    return out;
+                }
+                Ok(Some(Raw::Payload(b))) => {
+                    assert!(b.len() <= lim.max_payload);
+                    let ok = ip && st.on_payload(&b);
+                    out.push(format!("payload {} {ok}", b.len()));
+                }
+                Ok(Some(Raw::Oversized)) => out.push("oversized".into()),
+                Ok(Some(Raw::OtherContext)) => out.push("context".into()),
+                Ok(Some(Raw::Control { ty, value })) => {
+                    assert!(ip && value.len() <= lim.max_control);
+                    match st.on_control(ty, &value) {
+                        Ok(e) => {
+                            // Whatever the peer offered can be accepted whole.
+                            match &e {
+                                IpEvent::AddressAssign(list) => {
+                                    let items: Vec<_> = list
+                                        .iter()
+                                        .filter(|a| !a.is_rejection())
+                                        .map(|a| a.prefix)
+                                        .collect();
+                                    st.accept_assigned(&items).unwrap();
+                                }
+                                IpEvent::Routes(r) => st.accept_routes(r).unwrap(),
+                                IpEvent::AddressRequest(reqs) => {
+                                    let rej: Vec<_> = reqs
+                                        .iter()
+                                        .map(|r| {
+                                            AssignedAddress::rejection(
+                                                r.request_id,
+                                                r.prefix.addr().is_ipv6(),
+                                            )
+                                        })
+                                        .collect();
+                                    st.check_assign(&rej).unwrap();
+                                    st.stage_assign(&rej);
+                                    st.commit_assign(&rej);
+                                    assert!(st.pending_requests().is_empty());
+                                }
+                                _ => {}
+                            }
+                            out.push(format!("{e:?}"));
+                        }
+                        Err(code) => {
+                            out.push(format!("control {code:?}"));
+                            return out;
+                        }
+                    }
+                }
+                Ok(None) => match pieces.next() {
+                    Some(p) => caps.dec.push(Bytes::copy_from_slice(p)),
+                    None => {
+                        out.push(format!("end {:?}", caps.dec.finish()));
+                        return out;
+                    }
+                },
             }
         }
     }

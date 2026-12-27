@@ -221,9 +221,9 @@ mod policy;
 mod prefix;
 pub mod server;
 mod set;
-mod state;
+pub(crate) mod state;
 mod template;
-mod tunnel;
+pub(crate) mod tunnel;
 
 pub use capsule::{
     ADDRESS_ASSIGN, ADDRESS_REQUEST, AssignedAddress, MAX_CONTROL_CAPSULE, ROUTE_ADVERTISEMENT,

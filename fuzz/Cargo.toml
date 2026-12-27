@@ -12,7 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 h3wire = { path = "../h3wire" }
-h3wire-masque = { path = "../h3wire-masque" }
+h3wire-masque = { path = "../h3wire-masque", features = ["__fuzzing"] }
 bytes = "1"
 http = "1"
 
@@ -79,6 +79,13 @@ bench = false
 [[bin]]
 name = "ip_policy"
 path = "fuzz_targets/ip_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "masque_rx"
+path = "fuzz_targets/masque_rx.rs"
 test = false
 doc = false
 bench = false
