@@ -106,13 +106,16 @@ pub(crate) fn trailer_fields(map: &HeaderMap) -> Fields {
     f
 }
 
+/// `H3_EXCESSIVE_LOAD` when the map cannot hold the fields: the peer picks the names, so
+/// it can fill a `HeaderMap` to its size limit, where `append` would panic.
 pub(crate) fn headers_from_block(b: &HeaderBlockRef<'_>) -> Result<HeaderMap, H3Code> {
     let mut map = HeaderMap::new();
     for f in b.iter() {
         let name = HeaderName::from_bytes(f.name).map_err(|_| H3Code::MESSAGE_ERROR)?;
         let mut value = HeaderValue::from_bytes(f.value).map_err(|_| H3Code::MESSAGE_ERROR)?;
         value.set_sensitive(f.never_index);
-        map.append(name, value);
+        map.try_append(name, value)
+            .map_err(|_| H3Code::EXCESSIVE_LOAD)?;
     }
     Ok(map)
 }

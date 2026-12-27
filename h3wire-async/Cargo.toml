@@ -20,7 +20,7 @@ __testing = []
 
 [dependencies]
 h3wire = { path = "../h3wire", version = "0.1.0" }
-http = "1"
+http = "1.1"
 http-body = "1"
 bytes = "1"
 futures-core = "0.3"

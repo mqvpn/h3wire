@@ -133,6 +133,14 @@ fn server<F>(f: F) -> Server<F>
 where
     F: FnMut(Request<RecvBody>) -> Fut + Clone + Send + 'static,
 {
+    server_with(&Builder::new(), f)
+}
+
+/// [`server`] built with `b`.
+fn server_with<F>(b: &Builder, f: F) -> Server<F>
+where
+    F: FnMut(Request<RecvBody>) -> Fut + Clone + Send + 'static,
+{
     let (net, c, s) = MockNet::pair();
     let peer = CorePeer::new(Role::Client, Config::default(), c);
     let exec = TestExec::default();
@@ -141,7 +149,7 @@ where
         f,
         gate: gate.clone(),
     };
-    let conn = Builder::new().serve_connection(s, svc, exec.clone());
+    let conn = b.serve_connection(s, svc, exec.clone());
     let shared = conn.driver.shared();
     Server {
         net,
@@ -330,6 +338,32 @@ fn service_panic_aborts_stream_only() {
         // The connection lives on.
         let c = open(&mut s.peer, &req("GET", "/ok"), true).await;
         s.peer.run_until(|p| finished(p, c)).await;
+    });
+    assert!(!done(&srv));
+}
+
+/// More field names than an `http::HeaderMap` can hold (24,576): the request is aborted
+/// with `H3_EXCESSIVE_LOAD` and the connection serves the next one.
+#[test]
+fn header_map_overflow_aborts_stream_only() {
+    let names: Vec<String> = (0..24_577).map(|i| format!("x{i}")).collect();
+    let mut fields = req("GET", "/").to_vec();
+    fields.extend(names.iter().map(|n| (n.as_str(), "")));
+    let mut b = Builder::new();
+    b.max_encoded_field_section_size(256 * 1024);
+    let mut s = server_with(&b, |_| -> Fut {
+        Box::pin(async { respond(200, ChanBody::of(&[b"ok"])) })
+    });
+    let srv = spawn(&s.exec, s.conn);
+    run(&s.exec, async {
+        let a = open(&mut s.peer, &fields, true).await;
+        settle(&mut s.peer).await;
+        assert_eq!(s.exec.panics(), 0, "the server connection panicked");
+        let b = open(&mut s.peer, &req("GET", "/ok"), true).await;
+        s.peer
+            .run_until(|p| aborted(p, a, H3Code::EXCESSIVE_LOAD) && finished(p, b))
+            .await;
+        assert_eq!(s.peer.body(b), b"ok");
     });
     assert!(!done(&srv));
 }
